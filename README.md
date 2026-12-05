@@ -1,61 +1,163 @@
-# 🦉 OBloodMap
+<h1 align="center">🦉 OBloodMap</h1>
+
+<p align="center"><b>Offline Active Directory Attack-Path Mapper</b><br/>
+shortest paths to Domain Admins · choke-point edges to cut first · from your own data</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0c10?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Category-Security-blue?style=flat-square"/>
-  <img src="https://img.shields.io/badge/License-Proprietary-orange?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Part%20of-OwlSec%20Toolkit-7b5ea7?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Version-1.0-cyan?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-OAttack-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--3.0-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Go-1.22%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Deps-stdlib%20only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
-> **OBloodMap** — part of the OwlSec Toolkit.
+<p align="center">
+  <a href="https://github.com/owlsecx/OBloodMap/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://owlsec.org"><b>owlsec.org</b></a>
+</p>
 
 ---
 
-> ⚠️ **AUTHORISED USE ONLY** — Use only on systems you own or have explicit written permission to test. Unauthorised use is illegal.
+> ⚠️ **AUTHORISED USE ONLY** — Analyse only BloodHound exports from directories you are authorised to assess. OBloodMap touches no live AD. Unauthorised use is illegal.
 
 ---
 
 ## 📌 Overview
 
-OBloodMap helps blue teams find and fix the riskiest attack paths in Active Directory. It loads a BloodHound JSON export or a simple edge CSV, builds a graph and ranks the shortest paths from low-privilege or owned accounts to high-value targets such as Domain Admins and domain controllers. It works fully offline and never touches a live domain.
+> 🔓 **OBloodMap is fully open source.** The complete source code is published in this
+> repository under the GNU GPL-3.0. Nothing is hidden: read it, build it, audit it.
+
+OBloodMap builds the Active Directory attack graph from data you collected
+(BloodHound-style exports) and answers the two questions that matter on an
+engagement: *what is the shortest path from here to Domain Admin*, and *which
+single edge, if removed, breaks the most paths*. It ranks choke points, grades
+the exposure, and exports the findings.
+
+---
+
+## 💭 Why I built this
+
+BloodHound is brilliant at showing paths, but on a real network the graph is a
+hairball and the useful question is defensive: if I can only fix three things,
+which edges cut the most routes to Domain Admin? I wanted a small offline tool
+that takes the data I already have, computes shortest paths, and ranks the
+choke-point edges by how many paths they sit on — so the remediation list writes
+itself. No database, no GUI, no live domain queries. That is OBloodMap.
 
 ---
 
 ## ✨ Features
 
-- Parses BloodHound JSON ({nodes,edges} / {data}) and simple source,edge,target CSV files
-- Ranks shortest attack paths from owned or low-privilege principals to high-value targets
-- Dangerous-ACL findings (GenericAll, WriteDACL, DCSync, AddKeyCredentialLink and more) graded with ATT&CK mapping
-- Graph statistics and an edge-abuse reference catalog
-- Demo graph generator for training and testing
-- Reports in TXT / JSON / Markdown / CSV / SARIF; exits with code 3 on CRITICAL/HIGH findings
+- **Shortest-path** search to Domain Admins / high-value targets
+- **Choke-point edge ranking** — the edges to cut first
+- BloodHound-compatible node/edge model; minimal LDIF parser for AD/LDAP data
+- Edge-abuse **catalog** (how each edge type is abused) with references
+- Graph statistics, findings + weighted grade
+- Hash-format detectors (NTLM / Kerberos / Unix), SID/RID helpers
+- Reports: TXT / JSON / Markdown / CSV / SARIF; interactive menu + CLI
+- `--analyze` / `--paths` exit `3` on HIGH/CRITICAL (CI-friendly)
 
 ---
 
 ## ⚙️ Requirements
 
 - **Linux**
-- **No Python installation needed** — runs as a standalone executable
+- From source: Go 1.22 or newer (standard library only)
+
+---
+
+## 📥 Install / Download
+
+**Prebuilt Linux x86-64 binary** — download `OBloodMap` from the
+[v1.0 release](https://github.com/owlsecx/OBloodMap/releases/tag/v1.0):
+
+```bash
+chmod +x OBloodMap
+./OBloodMap
+```
+
+**From source:**
+
+```bash
+git clone https://github.com/owlsecx/OBloodMap.git
+cd OBloodMap
+go build -o OBloodMap .
+./OBloodMap
+```
 
 ---
 
 ## 🚀 Usage
 
 ```bash
-./OBloodMap                                  # interactive menu
-./OBloodMap --analyze bloodhound.json
-./OBloodMap --paths bloodhound.json
-./OBloodMap --catalog
+OBloodMap                               # interactive menu
+OBloodMap --demo graph.json             # write a demo graph
+OBloodMap --analyze graph.json --json
+OBloodMap --paths graph.json
+OBloodMap --stats graph.json
+OBloodMap --catalog                     # edge-abuse reference
 ```
 
-Run `./OBloodMap --help` for the full list of options.
+---
+
+## 🗂️ Project layout
+
+A single Go module (`package main`), standard library only:
+
+```
+analysis.go
+analyze.go
+app.go
+banner.go
+cli.go
+collectors.go
+config.go
+demo.go
+doc.go
+edge_catalog.go
+format.go
+graph_stats_paths.go
+hashfmt.go
+help.go
+input.go
+ldif.go
+main.go
+model.go
+modules.go
+ranking.go
+scoring.go
+settings.go
+severity_model.go
+sid.go
+ui.go
+```
+
+---
+
+## 🔍 Transparency
+
+OBloodMap is fully open source: the complete code is in this repository, so you can read
+exactly what it does. **No telemetry, no analytics, no licence check-in.** It uses
+only the Go standard library. Verify it yourself — read the source.
+
+Release signing, GPL compliance and vulnerability reporting:
+[**TRUST.md**](https://github.com/owlsecx/owl-os/blob/main/TRUST.md)
+
+---
+
+## 🤝 Feedback
+
+Found a bug or have an idea? Open an
+[issue](https://github.com/owlsecx/OBloodMap/issues). Pull requests are welcome.
 
 ---
 
 ## 📦 Part of OwlSec Toolkit
 
-This tool is part of the **OwlSec** suite — a collection of 275+ security and privacy tools.
+OBloodMap is part of the **OwlSec Toolkit**: 275+ original security and privacy tools,
+shipped in [Owl OS](https://github.com/owlsecx/owl-os).
 
 🔗 [owlsec.org](https://owlsec.org)
 
@@ -63,23 +165,6 @@ This tool is part of the **OwlSec** suite — a collection of 275+ security and 
 
 ## ©️ License
 
-Proprietary — © 2026 Owlsec LLC. All rights reserved.
+© 2026 Khaled.s.Haddad / Owlsec LLC
 
-*Tools are distributed as pre-built executables. Source code is proprietary.*
-
----
-
-## 🔍 Verification & Transparency
-
-This tool is closed-source. These files let you see exactly what is inside it,
-without the source:
-
-- [`SBOM.cdx.json`](SBOM.cdx.json) — CycloneDX inventory: SHA-256 of this
-  binary, the Go toolchain version it was built with, and every bundled
-  component with its exact version and license. Feed it to Grype, Trivy or
-  Dependency-Track to audit our dependencies for CVEs yourself.
-- [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) — the full license text
-  of every third-party component, extracted from this binary.
-
-Release signing, GPL compliance and vulnerability reporting:
-[**TRUST.md**](https://github.com/owlsecx/owl-os/blob/main/TRUST.md)
+Released under the [GNU General Public License v3.0](LICENSE).
