@@ -1,8 +1,6 @@
 package main
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,11 +8,11 @@ import (
 
 const (
 	appName    = "OBloodMap"
-	appVersion = "1.0"
+	appVersion = "2.0.0"
 	appAuthor  = "khaled.s.haddad"
 	appWebsite = "owlsec.org"
 	appTagline = "Active Directory Attack-Path Mapper"
-	appModules = "Analyze │ Paths │ Graph Stats │ Edge Catalog │ Demo"
+	appModules = "Analyze │ Paths │ What If │ Compare │ Graph Stats │ Edge Catalog"
 	bannerWord = "OBLOOD"
 )
 
@@ -57,29 +55,6 @@ func contains(xs []string, v string) bool {
 		}
 	}
 	return false
-}
-
-func loadGraph(path string) (*bhGraph, string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, "", err
-	}
-	text := string(b)
-	var g *bhGraph
-	kind := "BloodHound JSON"
-	if looksCSV(text) {
-		kind = "edge CSV"
-		g, err = parseEdgeCSV(text)
-	} else {
-		g, err = parseBloodHoundJSON(text)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if len(g.Nodes) == 0 && len(g.Edges) == 0 {
-		return nil, "", errors.New("no nodes/edges parsed — expect BloodHound JSON or a source,edge,target CSV")
-	}
-	return g, kind, nil
 }
 
 func looksCSV(text string) bool {

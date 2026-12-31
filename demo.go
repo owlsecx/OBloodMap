@@ -14,6 +14,7 @@ func demoGraph() []byte {
 			{"ObjectIdentifier": "S-1-5", "name": "DOMAIN ADMINS@CORP.LOCAL", "label": "Group", "highvalue": true},
 			{"ObjectIdentifier": "S-1-6", "name": "DC01.CORP.LOCAL", "label": "Computer", "highvalue": true},
 			{"ObjectIdentifier": "S-1-7", "name": "BOB@CORP.LOCAL", "label": "User"},
+			{"ObjectIdentifier": "S-1-8", "name": "CORP.LOCAL", "label": "Domain"},
 		},
 		"edges": []map[string]any{
 			{"source": "S-1-1", "target": "S-1-2", "edge_type": "MemberOf"},
@@ -21,7 +22,7 @@ func demoGraph() []byte {
 			{"source": "S-1-3", "target": "S-1-5", "edge_type": "GenericWrite"},
 			{"source": "S-1-1", "target": "S-1-4", "edge_type": "ForceChangePassword"},
 			{"source": "S-1-4", "target": "S-1-6", "edge_type": "AdminTo"},
-			{"source": "S-1-5", "target": "S-1-6", "edge_type": "DCSync"},
+			{"source": "S-1-4", "target": "S-1-8", "edge_type": "DCSync"},
 			{"source": "S-1-7", "target": "S-1-2", "edge_type": "MemberOf"},
 		},
 	}

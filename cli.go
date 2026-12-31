@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 func cliUsage() {
@@ -17,15 +18,25 @@ func cliUsage() {
 	u.F("--analyze FILE", "Findings + grade (default)")
 	u.F("--paths FILE", "Rank shortest attack paths")
 	u.F("--stats FILE", "Graph node/edge statistics")
+	u.F("--cut SOURCE,EDGE,TARGET", "Try FILE without this edge (repeatable, * = any)")
+	u.F("--compare OLD NEW", "What changed between two exports")
 	u.F("--catalog", "Edge-abuse reference")
 	u.F("--demo FILE", "Write a demo graph")
+	u.P("")
+	u.P("FILE is a BloodHound .json, a source,edge,target .csv, a SharpHound .zip, or a folder of them.")
 	u.H("Output")
 	u.F("--json", "Print the report as JSON")
-	u.F("--save FILE", "Save as .txt .json .md .csv .sarif")
+	u.F("-o, --save FILE", "Save as .html .txt .json .md .csv .sarif")
 	u.F("--no-color", "Disable ANSI colours")
 	u.F("--version", "Show version")
 	u.P("")
-	u.P("Exit status for --analyze/--paths: 0 = clean, 3 = HIGH/CRITICAL findings.")
+	u.P("Exit status: 0 = clean, 1 = error, 2 = wrong options, 3 = HIGH/CRITICAL findings")
+	u.P("             (--analyze, --paths), or new rights or exposed users (--compare).")
+	u.H("Examples")
+	u.E("OBloodMap 20261229_BloodHound.zip -o report.html")
+	u.E(`OBloodMap --cut "HELPDESK,GenericAll,IT-ADMINS" export.json`)
+	u.E(`OBloodMap --cut "*,AdminTo,DC01.CORP.LOCAL" ./sharphound/`)
+	u.E("OBloodMap --compare last-month.zip today.zip -o changes.html")
 }
 
 func cliMain(args []string) int {
@@ -34,7 +45,16 @@ func cliMain(args []string) int {
 	var (
 		analyze, paths, stats, demo, saveFile string
 		catalog, jsonOut, noCol, ver, help    bool
+		compare                               bool
+		cuts                                  []cutRule
 	)
+	fs.BoolVar(&compare, "compare", false, "")
+	fs.StringVar(&saveFile, "o", "", "")
+	fs.Func("cut", "", func(s string) error {
+		c, err := parseCut(s)
+		cuts = append(cuts, c)
+		return err
+	})
 	fs.StringVar(&analyze, "analyze", "", "")
 	fs.StringVar(&paths, "paths", "", "")
 	fs.StringVar(&stats, "stats", "", "")
@@ -65,6 +85,35 @@ func cliMain(args []string) int {
 		fmt.Println(appName, appVersion)
 		return 0
 	}
+	if compare {
+		if len(pos) != 2 || analyze+paths+stats+demo != "" || catalog || len(cuts) > 0 {
+			return cliFail("--compare needs exactly two exports: OLD NEW")
+		}
+		old, _, err := loadGraph(cleanPath(pos[0]))
+		if err != nil {
+			return cliFinish(nil, fmt.Errorf("%s: %w", pos[0], err), jsonOut, "")
+		}
+		now, _, err := loadGraph(cleanPath(pos[1]))
+		if err != nil {
+			return cliFinish(nil, fmt.Errorf("%s: %w", pos[1], err), jsonOut, "")
+		}
+		return cliFinish(compareReport(old, now, pos[0], pos[1]), nil, jsonOut, saveFile)
+	}
+	if len(cuts) > 0 && (paths+stats+demo != "" || catalog) {
+		return cliFail("--cut works on one export file, without another action")
+	}
+	actions := pos
+	for _, a := range []string{analyze, paths, stats, demo} {
+		if a != "" {
+			actions = append(actions, a)
+		}
+	}
+	if catalog {
+		actions = append(actions, "--catalog")
+	}
+	if len(actions) > 1 {
+		return cliFail("one action and one file at a time, got: " + strings.Join(actions, ", "))
+	}
 	strong := func(r *Report) int {
 		code := cliFinish(r, nil, jsonOut, saveFile)
 		if code == 0 {
@@ -78,13 +127,11 @@ func cliMain(args []string) int {
 	}
 	switch {
 	case catalog:
-		r := catalogReport()
-		if jsonOut {
-			return cliFinish(r, nil, jsonOut, saveFile)
-		}
-		r.Print()
-		return 0
+		return cliFinish(catalogReport(), nil, jsonOut, saveFile)
 	case demo != "":
+		if _, err := os.Stat(cleanPath(demo)); err == nil {
+			return cliFinish(nil, errors.New("file already exists, choose another name: "+demo), jsonOut, "")
+		}
 		if err := os.WriteFile(cleanPath(demo), demoGraph(), 0o644); err != nil {
 			return cliFinish(nil, err, jsonOut, "")
 		}
@@ -110,6 +157,14 @@ func cliMain(args []string) int {
 		}
 		if target == "" {
 			return cliFail("no input (try --analyze FILE, --paths FILE or --demo)")
+		}
+		if len(cuts) > 0 {
+			g, _, err := loadGraph(cleanPath(target))
+			if err != nil {
+				return cliFinish(nil, err, jsonOut, "")
+			}
+			r, err := whatIfReport(g, target, cuts)
+			return cliFinish(r, err, jsonOut, saveFile)
 		}
 		r, err := runAnalyze(cleanPath(target))
 		if err != nil {

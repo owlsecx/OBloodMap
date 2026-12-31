@@ -2,301 +2,342 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
-func parseBloodHoundJSON(text string) (*bhGraph, error) {
-	g := &bhGraph{Nodes: map[string]*bhNode{}, Edges: nil, G: NewGraph()}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return g, nil
-	}
-	// Try full BH dump: {"nodes":[...],"edges":[...]} or {"data":[...]}
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(text), &top); err == nil {
-		if raw, ok := top["nodes"]; ok {
-			var nodes []bhNode
-			if json.Unmarshal(raw, &nodes) == nil {
-				for i := range nodes {
-					n := nodes[i]
-					normalizeBHNode(&n)
-					key := n.ObjectID
-					if key == "" {
-						key = n.Name
-					}
-					if key == "" {
-						continue
-					}
-					cp := n
-					g.Nodes[key] = &cp
-					g.G.AddNode(key)
+func newBHGraph() *bhGraph { return &bhGraph{Nodes: map[string]*bhNode{}, G: NewGraph()} }
+
+// field returns the first non-empty value among keys, ignoring case.
+func field(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok {
+			for mk, mv := range m {
+				if strings.EqualFold(mk, k) {
+					v, ok = mv, true
+					break
 				}
 			}
 		}
-		if raw, ok := top["edges"]; ok {
-			var edges []map[string]interface{}
-			if json.Unmarshal(raw, &edges) == nil {
-				for _, e := range edges {
-					src := fmt.Sprint(e["source"])
-					if src == "<nil>" || src == "" {
-						src = fmt.Sprint(e["Start"])
-					}
-					if src == "<nil>" {
-						src = fmt.Sprint(e["start"])
-					}
-					dst := fmt.Sprint(e["target"])
-					if dst == "<nil>" || dst == "" {
-						dst = fmt.Sprint(e["End"])
-					}
-					if dst == "<nil>" {
-						dst = fmt.Sprint(e["end"])
-					}
-					etype := fmt.Sprint(e["edge_type"])
-					if etype == "<nil>" || etype == "" {
-						etype = fmt.Sprint(e["type"])
-					}
-					if etype == "<nil>" || etype == "" {
-						etype = fmt.Sprint(e["Label"])
-					}
-					if src == "" || dst == "" || etype == "" || src == "<nil>" || dst == "<nil>" {
-						continue
-					}
-					be := bhEdge{
-						Source: src, Target: dst, EdgeType: etype,
-						IsACL: edgeIsACL(etype), Weight: edgeWeight(etype),
-						Description: edgeAbuseNote(etype),
-					}
-					g.Edges = append(g.Edges, be)
-					g.G.AddEdge(src, dst, etype, be.Weight)
-					if _, ok := g.Nodes[src]; !ok {
-						g.Nodes[src] = &bhNode{ObjectID: src, Name: src}
-						g.G.AddNode(src)
-					}
-					if _, ok := g.Nodes[dst]; !ok {
-						g.Nodes[dst] = &bhNode{ObjectID: dst, Name: dst}
-						g.G.AddNode(dst)
-					}
-				}
+		switch x := v.(type) {
+		case string:
+			if x != "" {
+				return x
 			}
-		}
-		// BloodHound CE "data" array of objects with Aces / Members
-		if raw, ok := top["data"]; ok {
-			var items []map[string]interface{}
-			if json.Unmarshal(raw, &items) == nil {
-				ingestBHDataItems(g, items)
-			}
-		}
-		if len(g.Nodes) > 0 || len(g.Edges) > 0 {
-			return g, nil
+		case json.Number:
+			return x.String()
 		}
 	}
-	// Fallback: NDJSON (one JSON object per line) or edge CSV
-	if strings.Contains(text, ",") && (strings.HasPrefix(strings.ToLower(text), "source") || strings.Contains(text, "edge_type") || strings.Contains(text, "MemberOf")) {
-		return parseEdgeCSV(text)
-	}
-	// NDJSON
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var m map[string]interface{}
-		if json.Unmarshal([]byte(line), &m) != nil {
-			continue
-		}
-		if et, ok := m["edge_type"]; ok {
-			src := fmt.Sprint(m["source"])
-			dst := fmt.Sprint(m["target"])
-			etype := fmt.Sprint(et)
-			be := bhEdge{Source: src, Target: dst, EdgeType: etype, IsACL: edgeIsACL(etype), Weight: edgeWeight(etype), Description: edgeAbuseNote(etype)}
-			g.Edges = append(g.Edges, be)
-			g.G.AddEdge(src, dst, etype, be.Weight)
-		} else if name, ok := m["name"]; ok {
-			id := fmt.Sprint(m["ObjectIdentifier"])
-			if id == "" || id == "<nil>" {
-				id = fmt.Sprint(name)
-			}
-			n := &bhNode{ObjectID: id, Name: fmt.Sprint(name), Label: fmt.Sprint(m["label"])}
-			if hv, ok := m["highvalue"].(bool); ok {
-				n.HighValue = hv
-			}
-			if ow, ok := m["owned"].(bool); ok {
-				n.Owned = ow
-			}
-			g.Nodes[id] = n
-			g.G.AddNode(id)
-		}
-	}
-	return g, nil
+	return ""
 }
 
-func ingestBHDataItems(g *bhGraph, items []map[string]interface{}) {
-	for _, it := range items {
-		props, _ := it["Properties"].(map[string]interface{})
-		id := fmt.Sprint(it["ObjectIdentifier"])
-		if id == "" || id == "<nil>" {
-			if props != nil {
-				id = fmt.Sprint(props["objectid"])
+// flagOf reads a boolean written as true, "true" or 1, on the node or in Properties.
+func flagOf(m, props map[string]any, key string) (value, found bool) {
+	for _, src := range []map[string]any{m, props} {
+		for k, v := range src {
+			if !strings.EqualFold(k, key) {
+				continue
+			}
+			switch x := v.(type) {
+			case bool:
+				return x, true
+			case string:
+				return strings.EqualFold(x, "true") || x == "1", true
+			case json.Number:
+				return x.String() != "0", true
 			}
 		}
-		name := ""
-		if props != nil {
-			name = fmt.Sprint(props["name"])
-			if name == "<nil>" {
-				name = fmt.Sprint(props["displayname"])
-			}
-		}
-		if id == "" || id == "<nil>" {
-			continue
-		}
-		n := &bhNode{ObjectID: id, Name: name, Properties: props}
-		if props != nil {
-			if hv, ok := props["highvalue"].(bool); ok {
-				n.HighValue = hv
-			}
-			if en, ok := props["enabled"].(bool); ok {
-				n.Enabled = en
-			} else {
-				n.Enabled = true
-			}
-			if ac, ok := props["admincount"].(bool); ok {
-				n.AdminCount = ac
-			}
-		}
-		if lbl, ok := it["ObjectType"].(string); ok {
-			n.Label = lbl
-		}
+	}
+	return false, false
+}
+
+// addNode stores a node; a stub created earlier by an edge is completed.
+func (g *bhGraph) addNode(id, name, label string) *bhNode {
+	n, ok := g.Nodes[id]
+	if !ok {
+		n = &bhNode{ObjectID: id, Name: id, Enabled: true}
 		g.Nodes[id] = n
 		g.G.AddNode(id)
-		// Aces
-		if aces, ok := it["Aces"].([]interface{}); ok {
-			for _, a := range aces {
-				am, _ := a.(map[string]interface{})
-				if am == nil {
-					continue
-				}
-				principal := fmt.Sprint(am["PrincipalSID"])
-				right := fmt.Sprint(am["RightName"])
-				if principal == "" || principal == "<nil>" || right == "" {
-					continue
-				}
-				be := bhEdge{Source: principal, Target: id, EdgeType: right, IsACL: true, Weight: edgeWeight(right), Description: edgeAbuseNote(right)}
-				g.Edges = append(g.Edges, be)
-				g.G.AddEdge(principal, id, right, be.Weight)
-			}
-		}
-		// Members
-		if members, ok := it["Members"].([]interface{}); ok {
-			for _, m := range members {
-				mm, _ := m.(map[string]interface{})
-				mid := ""
-				if mm != nil {
-					mid = fmt.Sprint(mm["ObjectIdentifier"])
-				} else {
-					mid = fmt.Sprint(m)
-				}
-				if mid == "" || mid == "<nil>" {
-					continue
-				}
-				be := bhEdge{Source: mid, Target: id, EdgeType: "MemberOf", Weight: 1, Description: edgeAbuseNote("MemberOf")}
-				g.Edges = append(g.Edges, be)
-				g.G.AddEdge(mid, id, "MemberOf", 1)
-			}
-		}
-		// Sessions
-		if sessions, ok := it["Sessions"].([]interface{}); ok {
-			for _, s := range sessions {
-				sm, _ := s.(map[string]interface{})
-				if sm == nil {
-					continue
-				}
-				user := fmt.Sprint(sm["UserSID"])
-				comp := fmt.Sprint(sm["ComputerSID"])
-				if user == "" || comp == "" {
-					continue
-				}
-				be := bhEdge{Source: comp, Target: user, EdgeType: "HasSession", Weight: 3, Description: edgeAbuseNote("HasSession")}
-				g.Edges = append(g.Edges, be)
-				g.G.AddEdge(comp, user, "HasSession", 3)
-			}
-		}
-		// LocalAdmins
-		if las, ok := it["LocalAdmins"].([]interface{}); ok {
-			for _, la := range las {
-				lm, _ := la.(map[string]interface{})
-				if lm == nil {
-					continue
-				}
-				principal := fmt.Sprint(lm["ObjectIdentifier"])
-				if principal == "" {
-					continue
-				}
-				be := bhEdge{Source: principal, Target: id, EdgeType: "AdminTo", Weight: 2, Description: edgeAbuseNote("AdminTo")}
-				g.Edges = append(g.Edges, be)
-				g.G.AddEdge(principal, id, "AdminTo", 2)
-			}
-		}
+	}
+	if name != "" {
+		n.Name = name
+	}
+	if label != "" {
+		n.Label = label
+	}
+	return n
+}
+
+func (g *bhGraph) addEdge(src, dst, etype string) {
+	if src == "" || dst == "" || etype == "" || src == dst {
+		return
+	}
+	key := src + "\x00" + dst + "\x00" + edgeKey(etype)
+	if g.seen == nil {
+		g.seen = map[string]bool{}
+	}
+	if g.seen[key] {
+		return
+	}
+	g.seen[key] = true
+	g.addNode(src, "", "")
+	g.addNode(dst, "", "")
+	g.Edges = append(g.Edges, bhEdge{Source: src, Target: dst, EdgeType: etype,
+		IsACL: edgeIsACL(etype), Weight: edgeWeight(etype), Description: edgeAbuseNote(etype)})
+	if edgeIsStep(etype) {
+		g.G.AddEdge(src, dst, etype, edgeWeight(etype))
 	}
 }
 
-func normalizeBHNode(n *bhNode) {
-	if n.Properties != nil {
-		if hv, ok := n.Properties["highvalue"].(bool); ok {
-			n.HighValue = hv
-		}
-		if ow, ok := n.Properties["owned"].(bool); ok {
-			n.Owned = ow
-		}
-		if en, ok := n.Properties["enabled"].(bool); ok {
-			n.Enabled = en
-		}
-		if ac, ok := n.Properties["admincount"].(bool); ok {
-			n.AdminCount = ac
-		}
-		if name, ok := n.Properties["name"].(string); ok && n.Name == "" {
-			n.Name = name
+// readNode adds one node written as a JSON object.
+func (g *bhGraph) readNode(m map[string]any, label string) string {
+	props, _ := m["Properties"].(map[string]any)
+	if props == nil {
+		props, _ = m["properties"].(map[string]any)
+	}
+	id := field(m, "ObjectIdentifier", "objectid", "object_id", "id")
+	if id == "" {
+		id = field(props, "objectid", "objectsid")
+	}
+	name := field(m, "name")
+	if name == "" {
+		name = field(props, "name", "displayname")
+	}
+	if id == "" {
+		id = name
+	}
+	if id == "" {
+		return ""
+	}
+	if l := field(m, "label", "ObjectType", "kind"); l != "" {
+		label = l
+	}
+	n := g.addNode(id, name, label)
+	n.Properties = props
+	if v, ok := flagOf(m, props, "highvalue"); ok {
+		n.HighValue = v
+	}
+	if v, ok := flagOf(m, props, "owned"); ok {
+		n.Owned = v
+	}
+	if v, ok := flagOf(m, props, "admincount"); ok {
+		n.AdminCount = v
+	}
+	if v, ok := flagOf(m, props, "enabled"); ok {
+		n.Enabled, n.Disabled = v, !v
+	}
+	return id
+}
+
+func (g *bhGraph) readEdge(m map[string]any) {
+	g.addEdge(field(m, "source", "start", "from"), field(m, "target", "end", "to"),
+		field(m, "edge_type", "type", "label", "kind"))
+}
+
+func decodeObject(text string) (map[string]any, error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, errors.New("more than one JSON object")
+	}
+	return m, nil
+}
+
+func objects(v any) []map[string]any {
+	list, _ := v.([]any)
+	var out []map[string]any
+	for _, x := range list {
+		if m, ok := x.(map[string]any); ok {
+			out = append(out, m)
 		}
 	}
-	if n.Name == "" {
-		n.Name = n.ObjectID
+	return out
+}
+
+func parseBloodHoundJSON(g *bhGraph, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	before := len(g.Nodes)
+	// Full dump: {"nodes":[...],"edges":[...]} or a SharpHound file {"data":[...],"meta":{...}}
+	top, err := decodeObject(text)
+	if err == nil {
+		for _, m := range objects(top["nodes"]) {
+			g.readNode(m, "")
+		}
+		for _, m := range objects(top["edges"]) {
+			g.readEdge(m)
+		}
+		meta, _ := top["meta"].(map[string]any)
+		ingestBHDataItems(g, objects(top["data"]), bhLabel(field(meta, "type")))
+		if len(g.Nodes) > before || top["data"] != nil || top["nodes"] != nil {
+			return nil
+		}
+	}
+	// NDJSON: one node or edge per line
+	for _, line := range strings.Split(text, "\n") {
+		m, lineErr := decodeObject(strings.TrimSpace(line))
+		if lineErr != nil {
+			continue
+		}
+		if field(m, "source", "start") != "" {
+			g.readEdge(m)
+		} else {
+			g.readNode(m, "")
+		}
+	}
+	if len(g.Nodes) == before && err != nil {
+		return fmt.Errorf("invalid JSON: %w", err)
+	}
+	return nil
+}
+
+// bhLabel turns the SharpHound file type ("users") into a node label ("User").
+func bhLabel(fileType string) string {
+	switch t := strings.ToLower(fileType); t {
+	case "":
+		return ""
+	case "gpos":
+		return "GPO"
+	case "ous":
+		return "OU"
+	default:
+		t = strings.TrimSuffix(t, "s")
+		return strings.ToUpper(t[:1]) + t[1:]
 	}
 }
 
-func parseEdgeCSV(text string) (*bhGraph, error) {
-	g := &bhGraph{Nodes: map[string]*bhNode{}, Edges: nil, G: NewGraph()}
+// results unwraps {"Results":[...]} (SharpHound v4+) or a plain list (v3).
+func results(v any) []any {
+	if m, ok := v.(map[string]any); ok {
+		v = m["Results"]
+	}
+	list, _ := v.([]any)
+	return list
+}
+
+// Local groups whose members get rights on the computer.
+var localGroupEdges = map[string]string{
+	"-544": "AdminTo", "-555": "CanRDP", "-562": "ExecuteDCOM", "-580": "CanPSRemote",
+}
+
+func ingestBHDataItems(g *bhGraph, items []map[string]any, label string) {
+	for _, it := range items {
+		id := g.readNode(it, label)
+		if id == "" {
+			continue
+		}
+		// principal reads an entry written as an object or as a plain SID
+		principal := func(x any) string {
+			if s, ok := x.(string); ok {
+				return s
+			}
+			m, _ := x.(map[string]any)
+			sid := field(m, "ObjectIdentifier", "MemberId", "UserSID", "PrincipalSID")
+			if sid != "" {
+				if l := field(m, "ObjectType", "MemberType", "PrincipalType"); l != "" && l != "Base" {
+					g.addNode(sid, "", l)
+				}
+			}
+			return sid
+		}
+		for _, a := range objects(it["Aces"]) {
+			g.addEdge(principal(a), id, field(a, "RightName"))
+		}
+		for _, m := range results(it["Members"]) {
+			g.addEdge(principal(m), id, "MemberOf")
+		}
+		g.addEdge(id, field(it, "PrimaryGroupSID"), "MemberOf")
+		for _, key := range []string{"Sessions", "PrivilegedSessions", "RegistrySessions"} {
+			for _, x := range results(it[key]) {
+				m, _ := x.(map[string]any)
+				comp := field(m, "ComputerSID")
+				if comp == "" {
+					comp = id
+				}
+				if user := field(m, "UserSID"); user != "" {
+					g.addNode(user, "", "User")
+					g.addEdge(comp, user, "HasSession")
+				}
+			}
+		}
+		for key, etype := range map[string]string{"LocalAdmins": "AdminTo", "RemoteDesktopUsers": "CanRDP",
+			"DcomUsers": "ExecuteDCOM", "PSRemoteUsers": "CanPSRemote", "AllowedToAct": "AllowedToAct"} {
+			for _, x := range results(it[key]) {
+				g.addEdge(principal(x), id, etype)
+			}
+		}
+		for _, lg := range objects(it["LocalGroups"]) {
+			for suffix, etype := range localGroupEdges {
+				if strings.HasSuffix(field(lg, "ObjectIdentifier"), suffix) {
+					for _, x := range results(lg) {
+						g.addEdge(principal(x), id, etype)
+					}
+				}
+			}
+		}
+		for key, etype := range map[string]string{"AllowedToDelegate": "AllowedToDelegate",
+			"ChildObjects": "Contains", "HasSIDHistory": "HasSIDHistory"} {
+			for _, x := range results(it[key]) {
+				g.addEdge(id, principal(x), etype)
+			}
+		}
+		for _, l := range objects(it["Links"]) {
+			g.addEdge(field(l, "GUID"), id, "GpLink")
+		}
+	}
+	// the lists above come from maps: keep the same order on every run
+	sort.SliceStable(g.Edges, func(i, j int) bool {
+		a, b := g.Edges[i], g.Edges[j]
+		return a.Source+"\x00"+a.Target+"\x00"+a.EdgeType < b.Source+"\x00"+b.Target+"\x00"+b.EdgeType
+	})
+	for _, edges := range g.G.Adj {
+		sort.SliceStable(edges, func(i, j int) bool {
+			return edges[i].To+"\x00"+edges[i].Label < edges[j].To+"\x00"+edges[j].Label
+		})
+	}
+}
+
+func parseEdgeCSV(g *bhGraph, text string) error {
 	headers, rows, err := parseCSVText(text)
 	if err != nil {
-		return g, err
+		return err
 	}
 	hmap := map[string]int{}
 	for i, h := range headers {
 		hmap[strings.ToLower(strings.TrimSpace(h))] = i
 	}
-	get := func(row []string, keys ...string) string {
+	col := func(keys ...string) int {
 		for _, k := range keys {
-			if i, ok := hmap[k]; ok && i < len(row) {
-				return strings.TrimSpace(row[i])
+			if i, ok := hmap[k]; ok {
+				return i
 			}
 		}
-		return ""
+		return -1
+	}
+	src := col("source", "start", "from", "principal")
+	dst := col("target", "end", "to", "object")
+	etype := col("edge_type", "edge", "type", "label", "right", "relation")
+	if src < 0 && dst < 0 && etype < 0 && len(headers) == 3 {
+		// no header line: the documented order is source,edge,target
+		rows = append([][]string{headers}, rows...)
+		src, etype, dst = 0, 1, 2
+	}
+	if src < 0 || dst < 0 || etype < 0 {
+		return errors.New("the CSV needs the columns source, edge and target")
 	}
 	for _, row := range rows {
-		src := get(row, "source", "start", "from", "principal")
-		dst := get(row, "target", "end", "to", "object")
-		etype := get(row, "edge_type", "edge", "type", "label", "right", "relation")
-		if src == "" || dst == "" || etype == "" {
-			continue
-		}
-		be := bhEdge{Source: src, Target: dst, EdgeType: etype, IsACL: edgeIsACL(etype), Weight: edgeWeight(etype), Description: edgeAbuseNote(etype)}
-		g.Edges = append(g.Edges, be)
-		g.G.AddEdge(src, dst, etype, be.Weight)
-		if _, ok := g.Nodes[src]; !ok {
-			g.Nodes[src] = &bhNode{ObjectID: src, Name: src}
-		}
-		if _, ok := g.Nodes[dst]; !ok {
-			g.Nodes[dst] = &bhNode{ObjectID: dst, Name: dst}
+		if len(row) > max(src, dst, etype) {
+			g.addEdge(strings.TrimSpace(row[src]), strings.TrimSpace(row[dst]), strings.TrimSpace(row[etype]))
 		}
 	}
-	return g, nil
+	return nil
 }

@@ -4,17 +4,17 @@
 shortest paths to Domain Admins · choke-point edges to cut first · from your own data</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000" alt="Platform Linux"/>
-  <img src="https://img.shields.io/badge/Category-OAttack-0a0a0a?style=flat-square&labelColor=b30000" alt="Category OAttack"/>
-  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000" alt="License GPL-3.0-only"/>
-  <img src="https://img.shields.io/badge/Go-1.22%2B-0a0a0a?style=flat-square&labelColor=b30000" alt="Go 1.22+"/>
-  <img src="https://img.shields.io/badge/Deps-stdlib%20only-0a0a0a?style=flat-square&labelColor=b30000" alt="Deps stdlib only"/>
-  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000" alt="OwlSec Toolkit"/>
-  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000" alt="Version 1.0"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-ORecon-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Go-1.23%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Deps-stdlib%20only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-2.0.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/owlsecx/OBloodMap/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://github.com/owlsecx/OBloodMap/releases/tag/v2.0.0"><b>⬇️ Download v2.0.0</b></a> ·
   <a href="https://owlsec.org"><b>owlsec.org</b></a>
 </p>
 
@@ -52,26 +52,30 @@ itself. No database, no GUI, no live domain queries. That is OBloodMap.
 
 - **Shortest-path** search to Domain Admins / high-value targets
 - **Choke-point edge ranking** — the edges to cut first
-- BloodHound-compatible node/edge model; minimal LDIF parser for AD/LDAP data
+- Reads a SharpHound **.zip or folder** as collected, a single JSON file, a node/edge JSON
+  graph, or a source,edge,target CSV
+- **What if** — take an edge out in memory and see which paths break, which take a detour
+- **Compare** two exports — new and removed rights, newly exposed users
 - Edge-abuse **catalog** (how each edge type is abused) with references
 - Graph statistics, findings + weighted grade
-- Hash-format detectors (NTLM / Kerberos / Unix), SID/RID helpers
-- Reports: TXT / JSON / Markdown / CSV / SARIF; interactive menu + CLI
-- `--analyze` / `--paths` exit `3` on HIGH/CRITICAL (CI-friendly)
+- Reports: HTML (one self-contained page with the paths drawn) / TXT / JSON / Markdown /
+  CSV / SARIF; interactive menu + CLI
+- Exit code `3` on HIGH/CRITICAL findings, or when a comparison finds new rights or newly
+  exposed users (CI-friendly)
 
 ---
 
 ## ⚙️ Requirements
 
 - **Linux**
-- From source: Go 1.22 or newer (standard library only)
+- From source: Go 1.23 or newer (standard library only)
 
 ---
 
 ## 📥 Install / Download
 
 **Prebuilt Linux x86-64 binary** — download `OBloodMap` from the
-[v1.0 release](https://github.com/owlsecx/OBloodMap/releases/tag/v1.0):
+[v2.0.0 release](https://github.com/owlsecx/OBloodMap/releases/tag/v2.0.0):
 
 ```bash
 chmod +x OBloodMap
@@ -97,6 +101,9 @@ OBloodMap --demo graph.json             # write a demo graph
 OBloodMap --analyze graph.json --json
 OBloodMap --paths graph.json
 OBloodMap --stats graph.json
+OBloodMap 20261229_BloodHound.zip -o report.html          # whole SharpHound archive
+OBloodMap --cut "HELPDESK,GenericAll,IT-ADMINS" graph.json  # try it without this edge
+OBloodMap --compare last-month.zip today.zip -o changes.html
 OBloodMap --catalog                     # edge-abuse reference
 ```
 
@@ -121,17 +128,21 @@ format.go
 graph_stats_paths.go
 hashfmt.go
 help.go
+htmlkit.go
 input.go
 ldif.go
+loadset.go
 main.go
 model.go
 modules.go
+pathview.go
 ranking.go
 scoring.go
 settings.go
 severity_model.go
 sid.go
 ui.go
+whatif.go
 ```
 
 ---

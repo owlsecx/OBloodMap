@@ -22,7 +22,7 @@ func statsReport(g *bhGraph, src string) *Report {
 	edgeCount := map[string]int{}
 	acl := 0
 	for _, e := range g.Edges {
-		edgeCount[strings.ToUpper(e.EdgeType)]++
+		edgeCount[edgeKey(e.EdgeType)]++
 		if e.IsACL {
 			acl++
 		}
@@ -39,7 +39,7 @@ func statsReport(g *bhGraph, src string) *Report {
 	for k, v := range labelCount {
 		nl = append(nl, kv{k, v})
 	}
-	sort.SliceStable(nl, func(i, j int) bool { return nl[i].v > nl[j].v })
+	sort.Slice(nl, func(i, j int) bool { return nl[i].v > nl[j].v || nl[i].v == nl[j].v && nl[i].k < nl[j].k })
 	for _, e := range nl {
 		nrows = append(nrows, []string{e.k, strconv.Itoa(e.v)})
 	}
@@ -49,7 +49,7 @@ func statsReport(g *bhGraph, src string) *Report {
 	for k, v := range edgeCount {
 		el = append(el, kv{k, v})
 	}
-	sort.SliceStable(el, func(i, j int) bool { return el[i].v > el[j].v })
+	sort.Slice(el, func(i, j int) bool { return el[i].v > el[j].v || el[i].v == el[j].v && el[i].k < el[j].k })
 	var b strings.Builder
 	b.WriteString("Edge types:\n")
 	for i, e := range el {
@@ -63,46 +63,29 @@ func statsReport(g *bhGraph, src string) *Report {
 }
 
 func pathsReport(g *bhGraph, src string) *Report {
-	owned := findOwnedPrincipals(g)
-	if len(owned) == 0 {
-		for id, n := range g.Nodes {
-			lbl := strings.ToLower(n.Label)
-			if (lbl == "user" || lbl == "") && !n.HighValue && !isHighValueName(n.Name) {
-				owned = append(owned, id)
-			}
-		}
-		sort.Strings(owned)
-		if len(owned) > 10 {
-			owned = owned[:10]
-		}
-	}
+	starts, note := startPrincipals(g)
 	hv := findHighValueTargets(g)
-	paths := rankPathsToTargets(g, owned, hv, 2)
+	paths := rankPathsToTargets(g, starts, hv)
 	r := newReport("Attack Paths", src)
-	r.Add("Owned / start principals", strconv.Itoa(len(owned)))
+	r.Add("Start principals", strconv.Itoa(len(starts)))
 	r.Add("High-value targets", strconv.Itoa(len(hv)))
 	r.AddHL("Paths found", strconv.Itoa(len(paths)))
+	r.Paths = pathViews(g, paths)
+	addSkipped(r, g)
 	var rows [][]string
 	for i, p := range paths {
-		if i >= CFG.Rows {
-			break
+		sev := pathSeverity(p.Hops)
+		if sevRank(sev) >= 4 {
+			r.exitCode = 3
 		}
-		fromName, toName := p.From, p.To
-		if nn, ok := g.Nodes[p.From]; ok && nn.Name != "" {
-			fromName = nn.Name
+		if i < CFG.Rows {
+			rows = append(rows, []string{strconv.Itoa(i + 1), trunc(nodeName(g, p.From), 32), trunc(nodeName(g, p.To), 32), strconv.Itoa(p.Hops), color(sev, sevColor(sev))})
 		}
-		if nn, ok := g.Nodes[p.To]; ok && nn.Name != "" {
-			toName = nn.Name
-		}
-		sev := "MEDIUM"
-		if p.Hops <= 2 {
-			sev = "CRITICAL"
-		} else if p.Hops <= 4 {
-			sev = "HIGH"
-		}
-		rows = append(rows, []string{strconv.Itoa(i + 1), trunc(fromName, 24), trunc(toName, 24), strconv.Itoa(p.Hops), color(sev, sevColor(sev))})
 	}
 	r.SetTable([]string{"#", "From", "To (high-value)", "Hops", "Risk"}, rows)
+	if len(paths) > len(rows) {
+		r.Note(fmt.Sprintf("Showing the first %d of %d paths (see Settings → Rows in tables).", len(rows), len(paths)))
+	}
 	if len(paths) > 0 {
 		var b strings.Builder
 		for i, p := range paths {
@@ -113,7 +96,10 @@ func pathsReport(g *bhGraph, src string) *Report {
 		}
 		r.Body = b.String()
 	} else {
-		r.Note("No path from a start principal to a high-value target — or no owned/HVT nodes are marked.")
+		r.Note("No path from a start principal to a high-value target in this file.")
+	}
+	if note != "" {
+		r.Note(note)
 	}
 	return r
 }

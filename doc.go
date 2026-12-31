@@ -7,5 +7,5 @@
 // Author  : khaled.s.haddad
 // Website : owlsec.org
 // License : GPL-3.0
-// Go      : 1.21+ (standard library only)
+// Go      : 1.23+ (standard library only)
 package main

@@ -14,15 +14,13 @@ func catalogReport() *Report {
 	var rows [][]string
 	for _, e := range knownEdges {
 		sev := edgeSeverity(e)
-		note := edgeAbuseNote(e)
 		acl := ""
 		if edgeIsACL(e) {
 			acl = "ACL"
 		}
-		rows = append(rows, []string{e, color(sev, sevColor(sev)), strconv.Itoa(edgeWeight(e)), acl, trunc(note, 50)})
+		rows = append(rows, []string{e, color(sev, sevColor(sev)), strconv.Itoa(edgeWeight(e)), acl, edgeAbuseNote(e)})
 	}
-	table([]string{"Edge", "Severity", "Weight", "Kind", "Abuse"}, rows, nil)
-	r.SkipPrint = true
+	r.SetTable([]string{"Edge", "Severity", "Weight", "Kind", "Abuse"}, rows)
 	r.Add("Edges documented", strconv.Itoa(len(knownEdges)))
 	return r
 }

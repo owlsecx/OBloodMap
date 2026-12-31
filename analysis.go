@@ -12,35 +12,34 @@ import (
 	"unsafe"
 )
 
+// dangerousRights returns the ACEs that let someone who is not an admin by
+// design take over an object.
+func dangerousRights(g *bhGraph) []bhEdge {
+	var out []bhEdge
+	for _, e := range g.Edges {
+		if edgeIsACL(e.EdgeType) && sevRank(edgeSeverity(e.EdgeType)) >= sevRank(SevHigh) && !isExpectedAdmin(g, e.Source) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func analyzeBloodMap(g *bhGraph, target string) bhResult {
 	res := bhResult{Target: target, Tool: appName, Stats: map[string]string{}}
 	var findings []bhFinding
 
 	hv := findHighValueTargets(g)
-	owned := findOwnedPrincipals(g)
-	if len(owned) == 0 {
-		// if nothing marked owned, treat low-priv looking users as starting points for demo/lab
-		for id, n := range g.Nodes {
-			lbl := strings.ToLower(n.Label)
-			if (lbl == "user" || lbl == "" || strings.Contains(strings.ToLower(n.Name), "user")) && !n.HighValue && !isHighValueName(n.Name) {
-				owned = append(owned, id)
-			}
-		}
-		sort.Strings(owned)
-		if len(owned) > 8 {
-			owned = owned[:8]
-		}
-	}
+	starts, startNote := startPrincipals(g)
 
 	aclEdges, sessionEdges, adminEdges, memberEdges := 0, 0, 0, 0
 	etypeCounts := map[string]int{}
 	for _, e := range g.Edges {
-		etypeCounts[strings.ToUpper(e.EdgeType)]++
+		etypeCounts[edgeKey(e.EdgeType)]++
 		if e.IsACL {
 			aclEdges++
 		}
-		switch strings.ToUpper(e.EdgeType) {
-		case "HASESSION", "SESSION":
+		switch edgeKey(e.EdgeType) {
+		case "HASSESSION":
 			sessionEdges++
 		case "ADMINTO":
 			adminEdges++
@@ -49,67 +48,50 @@ func analyzeBloodMap(g *bhGraph, target string) bhResult {
 		}
 	}
 
-	// Dangerous ACL findings
-	dangerACL := []string{"GENERICALL", "GENERICWRITE", "WRITEOWNER", "WRITEDACL", "FORCECHANGEPASSWORD", "ADDKEYCREDENTIALLINK", "DCYNC", "GETCHANGESALL", "GETCHANGES"}
-	n := 0
-	for _, e := range g.Edges {
-		up := strings.ToUpper(e.EdgeType)
-		for _, d := range dangerACL {
-			if up == d {
-				n++
-				sev := edgeSeverity(e.EdgeType)
-				srcName := e.Source
-				dstName := e.Target
-				if nn, ok := g.Nodes[e.Source]; ok && nn.Name != "" {
-					srcName = nn.Name
-				}
-				if nn, ok := g.Nodes[e.Target]; ok && nn.Name != "" {
-					dstName = nn.Name
-				}
-				hvMark := ""
-				if isHighValueName(dstName) || (g.Nodes[e.Target] != nil && g.Nodes[e.Target].HighValue) {
-					hvMark = " [HIGH-VALUE TARGET]"
-					if sevRank(sev) < sevRank(SevHigh) {
-						sev = SevHigh
-					}
-				}
-				findings = append(findings, bhFinding{
-					ID: fmt.Sprintf("BH-ACL-%03d", n), Title: e.EdgeType + ": " + srcName + " → " + dstName + hvMark,
-					Severity: sev, Category: "acl-edge",
-					Detail:      e.Description + " weight=" + strconv.Itoa(e.Weight),
-					Evidence:    srcName + " -[" + e.EdgeType + "]-> " + dstName,
-					Remediation: "Remove unnecessary ACE; apply least privilege; audit with dsacls / BloodHound.",
-					Mitre:       []string{"T1078", "T1003", "TA0006"}, Score: bhSevWeight(sev),
-				})
-				if n >= 40 {
-					break
-				}
-			}
+	// Dangerous ACL findings: rights held by someone who is not an admin by design
+	var aces []bhFinding
+	dcsync, shadow := 0, 0
+	for _, e := range dangerousRights(g) {
+		sev := edgeSeverity(e.EdgeType)
+		switch edgeKey(e.EdgeType) {
+		case "DCSYNC", "GETCHANGESALL":
+			dcsync++
+		case "ADDKEYCREDENTIALLINK":
+			shadow++
 		}
-		if n >= 40 {
-			break
+		srcName, dstName := nodeName(g, e.Source), nodeName(g, e.Target)
+		hvMark := " [HIGH-VALUE TARGET]"
+		if !isHighValue(e.Target, g.Nodes[e.Target]) {
+			hvMark = ""
+			sev = SevMedium
 		}
+		aces = append(aces, bhFinding{
+			Title:    e.EdgeType + ": " + srcName + " → " + dstName + hvMark,
+			Severity: sev, Category: "acl-edge",
+			Detail:      e.Description + " weight=" + strconv.Itoa(e.Weight),
+			Evidence:    srcName + " -[" + e.EdgeType + "]-> " + dstName,
+			Remediation: "Remove unnecessary ACE; apply least privilege; audit with dsacls / BloodHound.",
+			Mitre:       []string{"T1078", "T1003", "TA0006"}, Score: bhSevWeight(sev),
+		})
 	}
+	sort.SliceStable(aces, func(i, j int) bool { return sevRank(aces[i].Severity) > sevRank(aces[j].Severity) })
+	if len(aces) > 40 {
+		res.Notes = append(res.Notes, fmt.Sprintf("Showing the 40 most severe of %d dangerous ACEs.", len(aces)))
+		aces = aces[:40]
+	}
+	for i := range aces {
+		aces[i].ID = fmt.Sprintf("BH-ACL-%03d", i+1)
+	}
+	findings = append(findings, aces...)
 
 	// Path findings
-	paths := rankPathsToTargets(g, owned, hv, 1)
+	paths := rankPathsToTargets(g, starts, hv)
 	for i, p := range paths {
 		if i >= 15 {
 			break
 		}
-		sev := SevMedium
-		if p.Hops <= 2 {
-			sev = SevCritical
-		} else if p.Hops <= 4 {
-			sev = SevHigh
-		}
-		fromName, toName := p.From, p.To
-		if nn, ok := g.Nodes[p.From]; ok && nn.Name != "" {
-			fromName = nn.Name
-		}
-		if nn, ok := g.Nodes[p.To]; ok && nn.Name != "" {
-			toName = nn.Name
-		}
+		sev := pathSeverity(p.Hops)
+		fromName, toName := nodeName(g, p.From), nodeName(g, p.To)
 		findings = append(findings, bhFinding{
 			ID:       fmt.Sprintf("BH-PATH-%03d", i+1),
 			Title:    fmt.Sprintf("Attack path (%d hops, cost %d): %s → %s", p.Hops, p.Cost, fromName, toName),
@@ -121,31 +103,30 @@ func analyzeBloodMap(g *bhGraph, target string) bhResult {
 		})
 	}
 
-	if len(paths) == 0 && len(hv) > 0 && len(owned) > 0 {
+	if len(paths) == 0 && len(hv) > 0 && len(starts) > 0 {
 		findings = append(findings, bhFinding{
-			ID: "BH-PATH-NONE", Title: "No path from owned principals to high-value targets",
+			ID: "BH-PATH-NONE", Title: "No path from the start principals to high-value targets",
 			Severity: SevInfo, Category: "attack-path",
-			Detail: "Graph contains HV targets but no reachable path from marked owned nodes — good isolation or incomplete collection.",
+			Detail: "Graph contains HV targets but no reachable path from the start nodes — good isolation or incomplete collection.",
 			Mitre:  []string{"TA0008"}, Score: 1,
 		})
 	}
 
 	// Unconstrained / RBCD / DCSync summary findings
-	if etypeCounts["DCYNC"]+etypeCounts["GETCHANGES"]+etypeCounts["GETCHANGESALL"] > 0 {
+	if dcsync > 0 {
 		findings = append(findings, bhFinding{
 			ID: "BH-DCSYNC-SUM", Title: "DCSync-capable principals present",
 			Severity: SevCritical, Category: "dcsync",
-			Detail: fmt.Sprintf("GetChanges/GetChangesAll/DCSync edges: %d — domain secret replication possible.",
-				etypeCounts["DCYNC"]+etypeCounts["GETCHANGES"]+etypeCounts["GETCHANGESALL"]),
+			Detail:      fmt.Sprintf("GetChangesAll/DCSync rights held outside the admin groups: %d — domain secret replication possible.", dcsync),
 			Remediation: "Restrict replication rights to Domain Controllers only; monitor 4662.",
 			Mitre:       []string{"T1003.006", "TA0006"}, Score: bhSevWeight(SevCritical),
 		})
 	}
-	if etypeCounts["ADDKEYCREDENTIALLINK"] > 0 {
+	if shadow > 0 {
 		findings = append(findings, bhFinding{
 			ID: "BH-SHADOW-SUM", Title: "Shadow Credentials edges present",
 			Severity: SevHigh, Category: "shadow-creds",
-			Detail:      fmt.Sprintf("%d AddKeyCredentialLink edges — PKINIT impersonation path.", etypeCounts["ADDKEYCREDENTIALLINK"]),
+			Detail:      fmt.Sprintf("%d AddKeyCredentialLink edges — PKINIT impersonation path.", shadow),
 			Remediation: "Audit msDS-KeyCredentialLink writes; alert on 5136.",
 			Mitre:       []string{"T1556", "TA0006"}, Score: bhSevWeight(SevHigh),
 		})
@@ -168,13 +149,17 @@ func analyzeBloodMap(g *bhGraph, target string) bhResult {
 	res.Stats["admin_to"] = strconv.Itoa(adminEdges)
 	res.Stats["memberof"] = strconv.Itoa(memberEdges)
 	res.Stats["high_value"] = strconv.Itoa(len(hv))
-	res.Stats["owned"] = strconv.Itoa(len(owned))
+	res.Stats["owned"] = strconv.Itoa(len(findOwnedPrincipals(g)))
+	res.Stats["start_principals"] = strconv.Itoa(len(starts))
 	res.Stats["paths_found"] = strconv.Itoa(len(paths))
 	if len(paths) > 0 {
 		res.Stats["cheapest_cost"] = strconv.Itoa(paths[0].Cost)
 		res.Stats["cheapest_hops"] = strconv.Itoa(paths[0].Hops)
 	}
 	res.Grade = bhGrade(findings)
+	if startNote != "" {
+		res.Notes = append(res.Notes, startNote)
+	}
 	res.Notes = append(res.Notes, "Offline graph analysis only — no live LDAP/BloodHound collection was performed.")
 	res.Notes = append(res.Notes, fmt.Sprintf("Edge type diversity: %d distinct relation kinds.", len(etypeCounts)))
 	return res

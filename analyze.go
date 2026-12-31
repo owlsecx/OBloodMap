@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +14,8 @@ func toReport(res bhResult, src, kind string, g *bhGraph) *Report {
 	r := newReport("AD Attack-Path Analysis", src)
 	r.Add("Format", kind)
 	r.AddHL("Nodes / Edges", fmt.Sprintf("%d / %d", len(g.Nodes), len(g.Edges)))
-	for k, v := range res.Stats {
-		r.Add(strings.ReplaceAll(k, "_", " "), v)
+	for _, k := range slices.Sorted(maps.Keys(res.Stats)) {
+		r.Add(strings.ReplaceAll(k, "_", " "), res.Stats[k])
 	}
 	for _, f := range res.Findings {
 		r.AddFinding(Finding{ID: f.ID, Severity: f.Severity, Title: f.Title, Subject: f.Category,
@@ -22,51 +24,77 @@ func toReport(res bhResult, src, kind string, g *bhGraph) *Report {
 	for _, n := range res.Notes {
 		r.Note(n)
 	}
+	addSkipped(r, g)
 	addChokePoints(r, g)
 	return r
 }
 
-func addChokePoints(r *Report, g *bhGraph) {
-	owned := findOwnedPrincipals(g)
-	if len(owned) == 0 {
-		for id, n := range g.Nodes {
-			lbl := strings.ToLower(n.Label)
-			if (lbl == "user" || lbl == "") && !n.HighValue && !isHighValueName(n.Name) {
-				owned = append(owned, id)
-			}
-		}
-		sort.Strings(owned)
-		if len(owned) > 25 {
-			owned = owned[:25]
-		}
+func addSkipped(r *Report, g *bhGraph) {
+	for _, s := range g.Skipped {
+		r.Note("Not read — " + s)
 	}
+}
+
+// addChokePoints finds edges whose removal really cuts paths: every candidate
+// is taken out of the graph and the targets are searched again.
+func addChokePoints(r *Report, g *bhGraph) {
+	starts, _ := startPrincipals(g)
 	hv := findHighValueTargets(g)
-	paths := rankPathsToTargets(g, owned, hv, 1)
+	paths := rankPathsToTargets(g, starts, hv)
 	if len(paths) == 0 {
 		return
 	}
-	type edgeKey struct{ from, to, label string }
-	count := map[edgeKey]int{}
+	type edgeRef struct{ from, to, label string }
+	count := map[edgeRef]int{}
 	for _, p := range paths {
-		for i := 0; i+1 < len(p.Nodes); i++ {
-			lbl := ""
-			if i < len(p.Labels) {
-				lbl = p.Labels[i]
-			}
-			count[edgeKey{p.Nodes[i], p.Nodes[i+1], lbl}]++
+		for i, label := range p.Labels {
+			count[edgeRef{p.Nodes[i], p.Nodes[i+1], label}]++
 		}
 	}
 	type chk struct {
-		k edgeKey
+		k edgeRef
 		n int
 	}
 	var chokes []chk
 	for k, n := range count {
-		chokes = append(chokes, chk{k, n})
+		if n >= 2 {
+			chokes = append(chokes, chk{k, n})
+		}
 	}
-	sort.SliceStable(chokes, func(i, j int) bool { return chokes[i].n > chokes[j].n })
+	order := func(i, j int) bool {
+		a, b := chokes[i], chokes[j]
+		if a.n != b.n {
+			return a.n > b.n
+		}
+		return a.k.from+"\x00"+a.k.to+"\x00"+a.k.label < b.k.from+"\x00"+b.k.to+"\x00"+b.k.label
+	}
+	sort.Slice(chokes, order)
+	if len(chokes) > 40 {
+		chokes = chokes[:40]
+	}
+	stop := map[string]bool{}
+	for _, t := range hv {
+		stop[t] = true
+	}
+	for i := range chokes {
+		k := chokes[i].k
+		left := 0
+		for _, src := range starts {
+			dist, _ := g.G.explore(src, stop, func(from string, e GraphEdge) bool {
+				return from == k.from && e.To == k.to && e.Label == k.label
+			})
+			for _, dst := range hv {
+				if _, ok := dist[dst]; ok && dst != src {
+					left++
+				}
+			}
+		}
+		chokes[i].n = len(paths) - left
+	}
+	sort.Slice(chokes, order)
 	total := len(paths)
-	r.AddHL("Attack paths (owned→HVT)", strconv.Itoa(total))
+	r.AddHL("Attack paths (start→HVT)", strconv.Itoa(total))
+	r.Paths = pathViews(g, paths)
 	shown := 0
 	for _, c := range chokes {
 		if c.n < 2 || shown >= 5 {
@@ -81,22 +109,16 @@ func addChokePoints(r *Report, g *bhGraph) {
 		if pct >= 85 {
 			sev = SevCritical
 		}
-		name := func(id string) string {
-			if nn, ok := g.Nodes[id]; ok && nn.Name != "" {
-				return nn.Name
-			}
-			return id
-		}
 		r.AddFinding(Finding{
 			ID: "BH-CHOKE", Severity: sev, Title: "Choke-point edge on " + strconv.Itoa(c.n) + " attack paths",
-			Subject: name(c.k.from) + " -[" + c.k.label + "]-> " + name(c.k.to),
-			Description: fmt.Sprintf("Removing this %s edge breaks %d of %d (%d%%) owned→high-value attack paths — the single highest-leverage fix.",
+			Subject: nodeName(g, c.k.from) + " -[" + c.k.label + "]-> " + nodeName(g, c.k.to),
+			Description: fmt.Sprintf("Removing this %s edge breaks %d of %d (%d%%) attack paths to high-value targets, with no detour left.",
 				c.k.label, c.n, total, pct),
 			ATTCK: []string{"TA0008"}, Remediation: "Remove this ACE / membership first; re-run to confirm the paths collapse.",
 		})
 	}
 	if shown == 0 {
-		r.Note("No shared choke-point edge — attack paths are diverse; remediate the highest-severity ACLs individually.")
+		r.Note("No single edge breaks several attack paths — remediate the highest-severity ACLs individually.")
 	}
 }
 

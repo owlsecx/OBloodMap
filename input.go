@@ -197,6 +197,17 @@ func askFile(label string) string {
 	}
 }
 
+// askInput asks for an existing file or folder.
+func askInput(label string) string {
+	for {
+		p := cleanPath(askRequired(label))
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		errMsg("Not found: " + p)
+	}
+}
+
 func askDir(label, def string) string {
 	for {
 		var p string

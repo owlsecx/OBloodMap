@@ -139,6 +139,8 @@ type Report struct {
 	Notes     []string   `json:"notes,omitempty"`
 	Grade     string     `json:"grade,omitempty"`
 	Findings  []Finding  `json:"findings,omitempty"`
+	// Paths are the best attack paths, drawn in the HTML report.
+	Paths []pathView `json:"paths,omitempty"`
 	// Copy is what "copy to clipboard" places (defaults to the text report).
 	Copy string `json:"-"`
 	// SkipPrint suppresses the result tables when the module already showed them.
@@ -491,7 +493,7 @@ func (r *Report) SARIF() string {
 	return string(data)
 }
 
-// export renders the report in a named format (txt, json, md, csv, sarif).
+// export renders the report in a named format (txt, json, md, csv, sarif, html).
 func (r *Report) export(format string) string {
 	switch format {
 	case "json":
@@ -502,6 +504,8 @@ func (r *Report) export(format string) string {
 		return r.CSV()
 	case "sarif":
 		return r.SARIF()
+	case "html":
+		return r.HTML()
 	}
 	return r.Text()
 }
@@ -516,6 +520,8 @@ func formatFromExt(path string) string {
 		return "csv"
 	case ".sarif":
 		return "sarif"
+	case ".html", ".htm":
+		return "html"
 	}
 	return "txt"
 }

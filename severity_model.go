@@ -1,6 +1,8 @@
 package main
 
 import (
+	"container/heap"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -76,62 +78,87 @@ func (g *Graph) AddEdge(from, to, label string, weight int) {
 	g.Adj[from] = append(g.Adj[from], GraphEdge{To: to, Label: label, Weight: weight})
 }
 
-// ShortestPath returns the min-weight path and total cost, or nil if none.
-func (g *Graph) ShortestPath(src, dst string) ([]string, []string, int) {
-	const inf = int(^uint(0) >> 1)
-	dist := map[string]int{}
-	prev := map[string]string{}
-	prevLabel := map[string]string{}
-	for n := range g.Nodes {
-		dist[n] = inf
+type pathStep struct{ prev, label string }
+
+type queueItem struct {
+	node string
+	cost int
+}
+
+type costQueue []queueItem
+
+func (q costQueue) Len() int { return len(q) }
+func (q costQueue) Less(i, j int) bool {
+	if q[i].cost != q[j].cost {
+		return q[i].cost < q[j].cost
 	}
-	if _, ok := g.Nodes[src]; !ok {
-		return nil, nil, -1
+	return q[i].node < q[j].node
+}
+func (q costQueue) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
+func (q *costQueue) Push(x any)   { *q = append(*q, x.(queueItem)) }
+func (q *costQueue) Pop() any {
+	old := *q
+	x := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return x
+}
+
+// explore runs Dijkstra from src. Nodes in stop are reached but not passed
+// through; edges for which skip is true are ignored.
+func (g *Graph) explore(src string, stop map[string]bool, skip func(from string, e GraphEdge) bool) (map[string]int, map[string]pathStep) {
+	dist := map[string]int{}
+	prev := map[string]pathStep{}
+	if !g.Nodes[src] {
+		return dist, prev
 	}
 	dist[src] = 0
-	visited := map[string]bool{}
-	for {
-		u := ""
-		best := inf
-		for n, d := range dist {
-			if !visited[n] && d < best {
-				best = d
-				u = n
+	q := &costQueue{{src, 0}}
+	for q.Len() > 0 {
+		it := heap.Pop(q).(queueItem)
+		if it.cost > dist[it.node] || (stop[it.node] && it.node != src) {
+			continue
+		}
+		for _, e := range g.Adj[it.node] {
+			if skip != nil && skip(it.node, e) {
+				continue
 			}
-		}
-		if u == "" {
-			break
-		}
-		if u == dst {
-			break
-		}
-		visited[u] = true
-		for _, e := range g.Adj[u] {
-			nd := dist[u] + e.Weight
-			if nd < dist[e.To] {
+			nd := it.cost + e.Weight
+			if old, seen := dist[e.To]; !seen || nd < old {
 				dist[e.To] = nd
-				prev[e.To] = u
-				prevLabel[e.To] = e.Label
+				prev[e.To] = pathStep{it.node, e.Label}
+				heap.Push(q, queueItem{e.To, nd})
 			}
 		}
 	}
-	if dist[dst] == inf {
-		return nil, nil, -1
+	return dist, prev
+}
+
+// tracePath rebuilds the node and edge lists found by explore.
+func tracePath(prev map[string]pathStep, src, dst string) (nodes, labels []string) {
+	for cur := dst; cur != src; cur = prev[cur].prev {
+		nodes = append(nodes, cur)
+		labels = append(labels, prev[cur].label)
 	}
-	var path []string
-	var labels []string
-	cur := dst
-	for cur != src {
-		path = append([]string{cur}, path...)
-		labels = append([]string{prevLabel[cur]}, labels...)
-		p, ok := prev[cur]
-		if !ok {
-			return nil, nil, -1
+	nodes = append(nodes, src)
+	slices.Reverse(nodes)
+	slices.Reverse(labels)
+	return nodes, labels
+}
+
+// costToTargets gives every node its cost to the nearest target.
+func (g *Graph) costToTargets(targets []string) map[string]int {
+	rev := NewGraph()
+	for from, edges := range g.Adj {
+		for _, e := range edges {
+			rev.AddEdge(e.To, from, e.Label, e.Weight)
 		}
-		cur = p
 	}
-	path = append([]string{src}, path...)
-	return path, labels, dist[dst]
+	const root = "\x00targets"
+	for _, t := range targets {
+		rev.AddEdge(root, t, "", 0)
+	}
+	dist, _ := rev.explore(root, nil, nil)
+	return dist
 }
 
 // ReachableFrom returns all nodes reachable from src (BFS).
